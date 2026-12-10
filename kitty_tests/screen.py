@@ -176,6 +176,162 @@ class TestScreen(BaseTest):
         finally:
             test_set_history_reuse(True)
 
+    def test_line_times(self):
+        import time
+
+        from kitty.fast_data_types import test_set_history_reuse
+
+        def write(s, text, at):
+            s.test_set_line_time_now(at)
+            s.draw(text)
+
+        def newline(s):
+            s.carriage_return(), s.linefeed()
+
+        def times(s):
+            return [s.test_line_time(y) for y in range(-s.historybuf.count, s.lines)]
+
+        def stamped(s):
+            return [t for t in times(s) if t]
+
+        s = self.create_screen(cols=5, lines=4, scrollback=6)
+        self.assertFalse(s.show_line_timestamps)
+        write(s, 'a', 5)
+        self.ae(times(s), [0, 0, 0, 0])
+        s.test_record_line_times()
+        self.assertFalse(s.show_line_timestamps)
+        newline(s)
+        write(s, 'b', 6)
+        self.ae(times(s), [0, 6, 0, 0])
+
+        s = self.create_screen(cols=5, lines=4, scrollback=6)
+        s.show_line_timestamps = True
+        self.assertTrue(s.show_line_timestamps)
+        write(s, 'a', 7)
+        self.ae(times(s), [7, 0, 0, 0])
+        s.show_line_timestamps = False
+        newline(s)
+        write(s, 'b', 8)
+        self.ae(times(s), [7, 8, 0, 0])
+
+        self.assertTrue(self.create_screen(options={'line_timestamps': 'shown'}).show_line_timestamps)
+        self.assertFalse(self.create_screen(options={'line_timestamps': 'hidden'}).show_line_timestamps)
+
+        s = self.create_screen(cols=5, lines=4, scrollback=6, options={'line_timestamps': 'hidden'})
+        write(s, 'ab', 10)
+        write(s, 'c', 20)
+        s.carriage_return()
+        write(s, 'zz', 30)
+        self.ae(times(s), [10, 0, 0, 0])
+        newline(s)
+        self.ae(times(s), [10, 0, 0, 0])
+        write(s, 'd', 40)
+        newline(s)
+        write(s, '1234567', 50)
+        self.ae(times(s), [10, 40, 50, 50])
+        newline(s)
+        self.ae(times(s), [10, 40, 50, 50, 0])
+        write(s, '日本', 60)
+        self.ae(times(s), [10, 40, 50, 50, 60])
+
+        parse_bytes(s, b'\x1b[2;1H\x1b[L')
+        self.ae(times(s), [10, 40, 0, 50, 50])
+        parse_bytes(s, b'\x1b[M')
+        self.ae(times(s), [10, 40, 50, 50, 0])
+        parse_bytes(s, b'\x1b[1;1H\x1bM')
+        self.ae(times(s), [10, 0, 40, 50, 50])
+        s.reverse_scroll(1, True)
+        self.ae(times(s), [10, 0, 40, 50])
+        parse_bytes(s, b'\x1b[2;3r\x1b[3;1H\n\x1b[r')
+        self.ae(times(s), [10, 40, 0, 50])
+
+        parse_bytes(s, b'\x1b[?1049h')
+        self.ae(times(s), [0, 0, 0, 0])
+        write(s, 'x', 70)
+        self.ae(s.test_line_time(s.cursor.y), 70)
+        parse_bytes(s, b'\x1b[?1049l')
+        self.ae(times(s), [10, 40, 0, 50])
+
+        parse_bytes(s, b'\x1b[4;1H\n\n')
+        self.ae(times(s), [10, 40, 0, 50, 0, 0])
+        s.erase_in_display(2, False)
+        self.ae(times(s), [10, 40, 0, 0, 0, 0])
+        s.erase_in_display(3, False)
+        self.ae(times(s), [0, 0, 0, 0])
+        write(s, 'q', 80)
+        s.reset()
+        self.ae(times(s), [0, 0, 0, 0])
+
+        before = int(time.time() * 1000)
+        parse_bytes(s, b'now')
+        self.assertGreaterEqual(s.test_line_time(0), before)
+        self.assertLessEqual(s.test_line_time(0), int(time.time() * 1000))
+
+        s = self.create_screen(cols=5, lines=4, scrollback=6, options={'line_timestamps': 'hidden'})
+        s.test_set_line_time_now(90)
+        s.test_draw_overlay_line('ime', 0, 0)
+        self.ae(times(s), [0, 0, 0, 0])
+
+        write(s, 'abc', 110)
+        parse_bytes(s, b'\x1b[1;2H\x1b[K')
+        write(s, 'x', 120)
+        self.ae(times(s), [110, 0, 0, 0])
+        parse_bytes(s, b'\x1b[2K')
+        self.ae(times(s), [0, 0, 0, 0])
+        write(s, 'y', 130)
+        self.ae(times(s), [130, 0, 0, 0])
+        parse_bytes(s, b'\r\x1b[K')
+        write(s, 'z', 140)
+        self.ae(times(s), [140, 0, 0, 0])
+        parse_bytes(s, b'\x1b[1;5H\x1b[1K')
+        write(s, 'w', 150)
+        self.ae(times(s), [150, 0, 0, 0])
+        parse_bytes(s, b'\x1b[1K')
+        self.ae(times(s), [0, 0, 0, 0])
+        parse_bytes(s, b'\r')
+        write(s, 'abc', 160)
+        parse_bytes(s, b'\x1b[1;2H\x1b[1J')
+        self.ae(str(s.line(0)), '  c')
+        self.ae(times(s), [160, 0, 0, 0])
+
+        s = self.create_screen(cols=5, lines=2, scrollback=6)
+        for i in range(4):
+            write(s, f'{i}', 200 + i)
+            newline(s)
+        s.test_record_line_times()
+        for i in range(2):
+            write(s, 'n', 210 + i)
+            newline(s)
+        self.ae(times(s), [0, 0, 0, 0, 210, 211, 0])
+        s.resize(2, 7)
+        self.ae(stamped(s), [210, 211])
+
+        def build():
+            s = self.create_screen(cols=6, lines=3, scrollback=20, options={'line_timestamps': 'hidden'})
+            for i in range(8):
+                write(s, f'{i}' * (3 if i % 2 else 8), 100 + i)
+                newline(s)
+            return s
+
+        s = build()
+        expected = stamped(s)
+        self.ae(expected, [100, 100, 101, 102, 102, 103, 104, 104, 105, 106, 106, 107])
+        s.resize(3, 16)
+        self.ae(stamped(s), [100, 101, 102, 103, 104, 105, 106, 107])
+        s.resize(3, 6)
+        self.ae(stamped(s), expected)
+        s.resize(3, 4)
+        self.ae(stamped(s), [100, 100, 101, 102, 102, 103, 104, 104, 105, 106, 106, 107])
+        try:
+            for reuse in (True, False):
+                test_set_history_reuse(reuse)
+                s = build()
+                for lines in (7, 2, 5):
+                    s.resize(lines, 6)
+                    self.ae(stamped(s), expected, f'{reuse=} {lines=}')
+        finally:
+            test_set_history_reuse(True)
+
     def test_batched_non_ascii_draw(self):
         import random
 
@@ -917,6 +1073,20 @@ class TestScreen(BaseTest):
                     self.ae([replay.line(y).hyperlink_ids()[0] for y in rows], expected_ids)
             self.assertNotIn('\x1b', as_text(s, add_history=True))
 
+    def test_truncated_pager_history_hyperlink_export(self):
+        from kitty.window import as_text, cmd_output
+
+        opening, closing = '\x1b]8;;http://A\x1b\\', '\x1b]8;;\x1b\\'
+        s = self.create_screen(cols=4, lines=2, scrollback=2, options={'scrollback_pager_history_size': 24})
+        parse_bytes(s, f'\x1b]133;A\x07$ p\r\n\x1b]133;C\x07{opening}aaaa\r\nbbbb\r\ncccc\r\ndddd\r\neeee{closing}\r\np\r\nq'.encode())
+        self.ae(s.historybuf.pagerhist_as_text(), 'aaaa\r\n\x1b[mbbbb\r\n\x1b[mcccc\r\n')
+        for name, output in (('scrollback', as_text(s, as_ansi=True, add_history=True)), ('command', cmd_output(s, as_ansi=True))):
+            with self.subTest(export=name):
+                replay = self.create_screen(cols=4, lines=7)
+                parse_bytes(replay, output.replace('\n', '\r\n').encode())
+                self.ae([str(replay.line(y)) for y in range(3, 7)], ['dddd', 'eeee', 'p', 'q'])
+                self.ae([replay.line(y).hyperlink_ids()[0] for y in range(3, 7)], [1, 1, 0, 0])
+
     def test_wrapping_serialization(self):
         from kitty.window import as_text
 
@@ -1033,6 +1203,21 @@ class TestScreen(BaseTest):
             parse_bytes(s, f'\r\x1b]8;;{url}\x1b\\L\x1b]8;;\x1b\\'.encode())
             self.ae(s.hyperlink_at(0, 0), url)
         self.assertLess(len(s.hyperlinks_as_set()), 8192)
+
+    def test_hyperlink_collection_of_paused_cells(self) -> None:
+        # The cells of the snapshot taken when rendering is paused follow the
+        # renumbering of the hyperlinks and keep theirs alive
+        s = self.create_screen(cols=6, lines=2)
+        parse_bytes(s, b'\x1b]8;;http://X\x1b\\x\x1b]8;;\x1b\\\r\n\x1b]8;;http://A\x1b\\a\x1b]8;;\x1b\\')
+        self.assertTrue(s.pause_rendering(True, 5000))
+        parse_bytes(s, b'\x1b[H\x1b[2K')  # http://X is now only in the snapshot
+        s.garbage_collect_hyperlink_pool()
+        self.ae(s.test_hyperlink_of_line_for_cursor(0, 0), 'http://X')
+        self.ae(s.test_hyperlink_of_line_for_cursor(0, 1), 'http://A')
+        self.assertTrue(s.pause_rendering(False))
+        self.assertIsNone(s.test_hyperlink_of_line_for_cursor(0, 0))
+        self.ae(s.test_hyperlink_of_line_for_cursor(0, 1), 'http://A')
+        # The overlay cells are in test_hyperlink_collection_of_overlay_cells in fonts.py, as they need rendering
 
     def test_text_cache_garbage_collection(self):
         # The rest of this test is in screen_tests.json
@@ -1430,6 +1615,44 @@ class TestScreen(BaseTest):
             parse_bytes(s, b'\x1b]21;' + ';'.join(f'{k}={v}' for k, v in send.items()).encode() + b'\a')
             self.ae(s.callbacks.color_control_responses, [expected] if expected else [])
 
+        # whether colors are changed, for the screen to be redrawn
+        from kitty.window import color_control
+
+        for payload, changed in {
+            'foreground=red': True,
+            'cursor=': True,
+            'foreground': True,
+            '1=red': True,
+            '20=': True,
+            '1': True,
+            'transparent_background_color1=red': True,
+            'transparent_background_color1': True,
+            'foreground=?': False,
+            '1=?': False,
+            'foreground=nonsense': False,
+            '1=nonsense': False,
+            'foreground=': False,
+            'transparent_background_color1=?': False,
+            'transparent_background_color1=nonsense': False,
+            'nonsense=red': False,
+        }.items():
+            self.ae(color_control(ColorProfile(), 21, payload)[1], changed, payload)
+
+        # numbers of any length are handled, the ones too large ignored, as in Go
+        from kitty.fast_data_types import base64_encode
+        from kitty.window import color_table_control
+
+        huge, padded = '1' * 5000, '0' * 5000 + '5'
+        cp = ColorProfile()
+        responses: list[str] = []
+        self.assertFalse(color_table_control(cp, 4, f'{huge};red;{padded};?', responses))
+        self.ae(responses, ['4;5;rgb:cbcb/1e1e/d1d1'])
+        self.assertTrue(color_table_control(cp, 104, f'{huge};{padded}', responses))
+        self.ae(
+            color_control(cp, 21, f'{huge}=?;{padded}=?;transparent_background_color{padded[:-1]}1=?')[0],
+            f'21;unknown={base64_encode(huge).decode()};{padded}=rgb:cb/1e/d1;transparent_background_color{padded[:-1]}1=',
+        )
+
         # Unknown fields must be reported with their name base64 encoded, not echoed back
         # verbatim, to prevent using this escape code to emit arbitrary printable ASCII text
         q(
@@ -1457,9 +1680,9 @@ class TestScreen(BaseTest):
         q({'transparent_background_color9': '?'}, {'unknown': ['transparent_background_color9']})
         q({'transparent_background_color2': '?'}, {'transparent_background_color2': ''})
         q({'transparent_background_color2': 'red@0.5'})
-        q({'transparent_background_color2': '?'}, {'transparent_background_color2': (Color(255, 0, 0), 126)})
+        q({'transparent_background_color2': '?'}, {'transparent_background_color2': (Color(255, 0, 0), 0.5)})
         q({'transparent_background_color2': '#ffffff@-1'})
-        q({'transparent_background_color2': '?'}, {'transparent_background_color2': (Color(255, 255, 255), 255)})
+        q({'transparent_background_color2': '?'}, {'transparent_background_color2': (Color(255, 255, 255), 1.0)})
         opts.color114 = Color(1, 1, 4)
         s.color_profile.reload_from_opts(opts)
         self.assertTrue(s.color_profile.palette_color_is_generated(213))
@@ -1568,17 +1791,17 @@ class TestScreen(BaseTest):
 
         # transparent background colors
         theme(dark, tbc=((Color(1, 2, 3), 0.5),))
-        self.ae(cp.get_transparent_background_color(0), Color(1, 2, 3, 127))
+        self.ae(cp.get_transparent_background_color(0), (Color(1, 2, 3), 0.5))
         osc21(transparent_background_color1='#ff0000@0.5')
         theme(light, tbc=((Color(3, 2, 1), 0.5),))
-        self.ae(cp.get_transparent_background_color(0), Color(255, 0, 0, 127))
+        self.ae(cp.get_transparent_background_color(0), (Color(255, 0, 0), 0.5))
         theme({}, COLOR_LAYER_WINDOW, tbc=((Color(4, 4, 4), 1.0),))
         parse_bytes(s, b'\x1b]21;transparent_background_color1\a')
-        self.ae(cp.get_transparent_background_color(0), Color(4, 4, 4, 255))
+        self.ae(cp.get_transparent_background_color(0), (Color(4, 4, 4), 1.0))
         theme(dark, tbc=((Color(1, 2, 3), 0.5),))
-        self.ae(cp.get_transparent_background_color(0), Color(4, 4, 4, 255))
+        self.ae(cp.get_transparent_background_color(0), (Color(4, 4, 4), 1.0))
         theme({}, tbc=((Color(1, 2, 3), 0.5),), clear=True)
-        self.ae(cp.get_transparent_background_color(0), Color(1, 2, 3, 127))
+        self.ae(cp.get_transparent_background_color(0), (Color(1, 2, 3), 0.5))
 
         # generated palette colors
         opts = self.set_options({'palette_generate': 'semantic'})

@@ -12,6 +12,7 @@
 typedef struct {
     CPUCell *cpu_cells;
     LineAttrs *line_attrs;
+    int64_t *line_times;
     void *mem;
     size_t mmap_size;
 } HistoryBufSegment;
@@ -44,6 +45,7 @@ typedef struct {
     Line *line;
     TextCache *text_cache;
     index_type start_of_data, count;
+    bool record_line_times;
     // The number of lines pushed minus the number popped, so that the newest
     // line has the absolute line number num_pushed - 1, which does not change
     // while it is in the buffer.
@@ -95,14 +97,16 @@ historybuf_pagerhist_bidi_open(const HistoryBuf *hb) {
     return hb->pagerhist ? hb->pagerhist->bidi_open : 0;
 }
 
-// The hyperlink open at the end of the scrollback pager history, which the text of the oldest line, written after it, continues
-// or closes, 0 for none
-static inline hyperlink_id_type
-historybuf_pagerhist_hyperlink_open(const HistoryBuf *hb) {
-    return hb->pagerhist ? hb->pagerhist->active_hyperlink_id : 0;
-}
+// The hyperlink open at the end of the scrollback pager history, which the text of the oldest line, written after it,
+// continues or closes, 0 for none. It is 0 too when the part of the pager history that is exported, all of it or, if
+// upto_output_start, the part from its last command output start mark, does not contain the opening escape code of
+// the link, so that the lines written after it open the link themselves. Like exporting the pager history, this can
+// trim its start and rewrap it, replacing hb->pagerhist, so do not hold a pointer to it across this call.
+hyperlink_id_type historybuf_pagerhist_hyperlink_open(HistoryBuf *hb, bool upto_output_start);
 
 HistoryBuf *historybuf_alloc_for_rewrap(unsigned int columns, HistoryBuf *self);
+bool historybuf_record_line_times(HistoryBuf *self);
+int64_t historybuf_line_time(HistoryBuf *self, index_type lnum);
 void historybuf_finish_rewrap(HistoryBuf *dest, HistoryBuf *src);
 void historybuf_fast_rewrap(HistoryBuf *dest, HistoryBuf *src, index_type count, bool steal);
 index_type historybuf_next_dest_line(HistoryBuf *self, ANSIBuf *as_ansi_buf, Line *src_line, index_type dest_y, Line *dest_line, bool continued);
